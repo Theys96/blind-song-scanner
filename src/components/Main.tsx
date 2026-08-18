@@ -146,7 +146,16 @@ function Main({ accessToken, resetTrigger, isActive }: MainProps) {
     </div>
   ) : deviceId !== null ? (
     <>
-      <ScanButton onClick={() => setIsScanning(true)} />
+      <ScanButton
+        onClick={() => {
+          if (spotifyPlayer) {
+            spotifyPlayer.activateElement().catch((error) => {
+              console.error("Failed to activate Spotify player:", error);
+            });
+          }
+          setIsScanning(true);
+        }}
+      />
       <a
         className="text-[#1DB954] font-bold hover:text-[#1ed760] text-center mt-16"
         href="https://www.blindsongscanner.com"
