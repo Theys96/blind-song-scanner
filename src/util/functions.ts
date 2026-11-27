@@ -1,12 +1,11 @@
 export const generateRandomString = (length: number) => {
-  let text = "";
   const possible =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const values = window.crypto.getRandomValues(new Uint8Array(length));
 
-  for (let i = 0; i < length; i++) {
-    text += possible.charAt(Math.floor(Math.random() * possible.length));
-  }
-  return text;
+  return Array.from(values, (value) => possible[value % possible.length]).join(
+    "",
+  );
 };
 
 export const sha256 = async (plain: string) => {
