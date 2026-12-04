@@ -1,41 +1,35 @@
 import React, { useState } from "react";
-import {
-  base64encode,
-  generateRandomString,
-  sha256,
-} from "../util/functions.ts";
-import { REDIRECT_URL, SPOTIFY_CLIENT_ID } from "../data/config.ts";
+import { beginSpotifyAuthorization } from "../util/spotify.ts";
 import { LoginButton } from "./LoginButton.tsx";
 
-export const SpotifyLogin: React.FC = () => {
-  const [authorizeUrl, setAuthorizeUrl] = useState<string>("#");
+interface SpotifyLoginProps {
+  error: string | null;
+}
 
-  const redirectSpotifyLogin = async (): Promise<string> => {
-    let codeVerifier = window.localStorage.getItem("spotifyCodeVerifier");
+export const SpotifyLogin: React.FC<SpotifyLoginProps> = ({ error }) => {
+  const [loginError, setLoginError] = useState<string | null>(null);
 
-    if (codeVerifier === null || codeVerifier.length === 0) {
-      codeVerifier = generateRandomString(64);
-      window.localStorage.setItem("spotifyCodeVerifier", codeVerifier);
+  const handleLogin = async () => {
+    setLoginError(null);
+    try {
+      await beginSpotifyAuthorization();
+    } catch (error) {
+      setLoginError(
+        error instanceof Error
+          ? error.message
+          : "Unable to start Spotify login.",
+      );
     }
-    const hashed = await sha256(codeVerifier);
-    const codeChallenge = base64encode(hashed);
-
-    const authQueryParameters = new URLSearchParams({
-      response_type: "code",
-      client_id: SPOTIFY_CLIENT_ID,
-      scope:
-        "streaming user-read-private user-read-email user-modify-playback-state",
-      redirect_uri: REDIRECT_URL,
-      code_challenge_method: "S256",
-      code_challenge: codeChallenge,
-    });
-    return (
-      "https://accounts.spotify.com/authorize/?" +
-      authQueryParameters.toString()
-    );
   };
 
-  redirectSpotifyLogin().then(setAuthorizeUrl);
-
-  return <LoginButton href={authorizeUrl} />;
+  return (
+    <div className="flex flex-col items-center">
+      {error || loginError ? (
+        <p role="alert" className="text-red-400 text-center max-w-md mb-6">
+          {loginError ?? error}
+        </p>
+      ) : null}
+      <LoginButton onClick={() => void handleLogin()} />
+    </div>
+  );
 };

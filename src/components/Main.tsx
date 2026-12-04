@@ -1,97 +1,199 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { QrScanner } from "@yudiel/react-qr-scanner";
 import { ScanButton } from "./ScanButton.tsx";
 import { PlayingView } from "./PlayingView.tsx";
 import { ErrorView } from "./ErrorView.tsx";
-import { QrScanner } from "@yudiel/react-qr-scanner";
 import { LoadingIcon } from "./icons/LoadingIcon.tsx";
+import { parseSpotifyTrackUri } from "../util/spotifyCore.ts";
+import {
+  getValidSpotifyAccessToken,
+  startSpotifyPlayback,
+} from "../util/spotify.ts";
 
 interface MainProps {
-  accessToken: string;
   resetTrigger: number;
   isActive: (active: boolean) => void;
+  onLogout: () => void;
 }
 
-function Main({ accessToken, resetTrigger, isActive }: MainProps) {
+function Main({ resetTrigger, isActive, onLogout }: MainProps) {
   const [isScanning, setIsScanning] = useState(false);
-  const [scannedUrl, setScannedUrl] = useState<string | null>(null);
+  const [scannedTrackUri, setScannedTrackUri] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [spotifyPlayer, setSpotifyPlayer] = useState<Spotify.Player | null>(
     null,
   );
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const scanHandled = useRef(false);
 
   useEffect(() => {
-    if (isScanning || isError || scannedUrl) {
-      isActive(true);
-    } else {
-      isActive(false);
+    isActive(isScanning || isError || scannedTrackUri !== null);
+  }, [isActive, isScanning, isError, scannedTrackUri]);
+
+  useEffect(() => {
+    let active = true;
+    const player = new window.Spotify.Player({
+      name: "Blind Song Scanner",
+      getOAuthToken: async (callback: (token: string) => void) => {
+        try {
+          const token = await getValidSpotifyAccessToken();
+          if (!token) {
+            throw new Error(
+              "Spotify sign-in has expired. Please log in again.",
+            );
+          }
+          callback(token);
+        } catch (error) {
+          if (active) {
+            setDeviceError(
+              error instanceof Error
+                ? error.message
+                : "Unable to authenticate the Spotify player.",
+            );
+          }
+        }
+      },
+      volume: 0.5,
+    });
+
+    player.addListener("ready", ({ device_id }) => {
+      if (active) {
+        setDeviceId(device_id);
+        setDeviceError(null);
+      }
+    });
+
+    player.addListener("not_ready", () => {
+      if (active) {
+        setDeviceId(null);
+        setDeviceError(
+          "The Spotify playback device is offline. Open Spotify and reconnect the Blind Song Scanner device.",
+        );
+      }
+    });
+
+    player.addListener("initialization_error", ({ message }) => {
+      if (active) {
+        setDeviceError(
+          `Spotify could not initialize its browser player: ${message}`,
+        );
+      }
+    });
+
+    player.addListener("authentication_error", ({ message }) => {
+      if (active) {
+        setDeviceError(`Spotify player authentication failed: ${message}`);
+      }
+    });
+
+    player.addListener("account_error", () => {
+      if (active) {
+        setDeviceError(
+          "Spotify browser playback requires an eligible Spotify Premium account. Check that the signed-in account is allowlisted for this development-mode app.",
+        );
+      }
+    });
+
+    player.addListener("playback_error", ({ message }) => {
+      if (active) {
+        setPlaybackError(`Spotify could not play this track: ${message}`);
+        setIsPlaying(false);
+      }
+    });
+
+    setSpotifyPlayer(player);
+    void player
+      .connect()
+      .then((connected) => {
+        if (active && !connected) {
+          setDeviceError(
+            "Spotify could not connect a browser playback device. Open Spotify and check your Premium account, then retry.",
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setDeviceError(
+            error instanceof Error
+              ? `Unable to connect Spotify playback: ${error.message}`
+              : "Unable to connect Spotify playback.",
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+      void player.disconnect();
+    };
+  }, []);
+
+  const playScannedTrack = useCallback(async () => {
+    if (!scannedTrackUri || !deviceId) {
+      return;
     }
-  }, [isScanning, isError, scannedUrl]);
+
+    setPlaybackError(null);
+    setIsPlaying(true);
+    try {
+      await startSpotifyPlayback(scannedTrackUri, deviceId);
+      setIsPlaying(false);
+    } catch (error) {
+      setPlaybackError(
+        error instanceof Error
+          ? error.message
+          : "Spotify could not start playback. Please try again.",
+      );
+      setIsPlaying(false);
+    }
+  }, [deviceId, scannedTrackUri]);
+
+  useEffect(() => {
+    if (scannedTrackUri && deviceId) {
+      void playScannedTrack();
+    }
+  }, [deviceId, playScannedTrack, scannedTrackUri]);
+
+  const resetToStart = useCallback(() => {
+    scanHandled.current = false;
+    setScannedTrackUri(null);
+    setIsError(false);
+    setIsScanning(false);
+    setPlaybackError(null);
+    if (spotifyPlayer) {
+      void spotifyPlayer.pause();
+    }
+  }, [spotifyPlayer]);
+
+  const resetScanner = useCallback(() => {
+    scanHandled.current = false;
+    setScannedTrackUri(null);
+    setIsError(false);
+    setDeviceError(null);
+    setPlaybackError(null);
+    setIsScanning(true);
+    if (spotifyPlayer) {
+      void spotifyPlayer.pause();
+    }
+  }, [spotifyPlayer]);
 
   useEffect(() => {
     if (resetTrigger > 0) {
       resetToStart();
     }
-  }, [resetTrigger]);
-
-  useEffect(() => {
-    const spotifyPlayer = new window.Spotify.Player({
-      name: "Blind Song Scanner",
-      getOAuthToken: async (callback: (token: string) => void) => {
-        callback(accessToken);
-      },
-      volume: 0.5,
-    });
-
-    spotifyPlayer.addListener("ready", ({ device_id }) => {
-      setDeviceId(device_id);
-    });
-
-    spotifyPlayer.addListener("not_ready", ({ device_id }) => {
-      console.log("Device ID has gone offline", device_id);
-    });
-
-    spotifyPlayer.addListener("initialization_error", ({ message }) => {
-      console.error("Initialization error:", message);
-    });
-
-    spotifyPlayer.addListener("authentication_error", ({ message }) => {
-      console.error("Authentication error:", message);
-    });
-
-    spotifyPlayer.addListener("account_error", ({ message }) => {
-      console.error("Account error:", message);
-    });
-
-    spotifyPlayer.addListener("playback_error", ({ message }) => {
-      console.error("Playback error:", message);
-    });
-
-    spotifyPlayer.connect().then(() => {});
-
-    setSpotifyPlayer(spotifyPlayer);
-  }, []);
-
-  useEffect(() => {
-    if (spotifyPlayer && scannedUrl && deviceId && accessToken) {
-      const spotifyUri = scannedUrl
-        .replace("https://open.spotify.com/track/", "spotify:track:")
-        .split("?")[0];
-
-      fetch(`https://api.spotify.com/v1/me/player/play?device_id=${deviceId}`, {
-        method: "PUT",
-        body: JSON.stringify({ uris: [spotifyUri] }),
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-      });
-    }
-  }, [spotifyPlayer, scannedUrl]);
+  }, [resetTrigger, resetToStart]);
 
   const handleScan = (result: string) => {
-    if (result?.startsWith("https://open.spotify.com/")) {
-      setScannedUrl(result);
+    if (scanHandled.current) {
+      return;
+    }
+    scanHandled.current = true;
+    setDeviceError(null);
+    const trackUri = parseSpotifyTrackUri(result);
+    if (trackUri) {
+      setScannedTrackUri(trackUri);
       setIsScanning(false);
     } else {
       setIsError(true);
@@ -99,43 +201,27 @@ function Main({ accessToken, resetTrigger, isActive }: MainProps) {
     }
   };
 
-  const handleError = (error: Error) => {
-    console.error(error);
+  const handleScanError = (error: Error) => {
+    setDeviceError(`Camera error: ${error.message}`);
     setIsError(true);
     setIsScanning(false);
   };
 
-  const resetScanner = () => {
-    setScannedUrl(null);
-    setIsError(false);
-    setIsScanning(true);
-    if (spotifyPlayer) {
-      spotifyPlayer.pause();
-    }
-  };
-
-  const resetToStart = () => {
-    setScannedUrl(null);
-    setIsError(false);
-    setIsScanning(false);
-    if (spotifyPlayer) {
-      spotifyPlayer.pause();
-    }
-  };
-
-  if (isError) {
-    return <ErrorView onRetry={resetScanner} />;
-  }
-
-  if (scannedUrl) {
-    return <PlayingView onReset={resetToStart} onScanAgain={resetScanner} />;
-  }
-
-  return isScanning ? (
+  const content = isError ? (
+    <ErrorView onRetry={resetScanner} error={deviceError} />
+  ) : scannedTrackUri ? (
+    <PlayingView
+      onReset={resetToStart}
+      onScanAgain={resetScanner}
+      onPlay={() => void playScannedTrack()}
+      isPlaying={isPlaying}
+      error={playbackError ?? deviceError}
+    />
+  ) : isScanning ? (
     <div className="w-full max-w-md rounded-lg overflow-hidden shadow-2xl shadow-[#1DB954]/20">
       <QrScanner
         onDecode={handleScan}
-        onError={handleError}
+        onError={handleScanError}
         scanDelay={500}
         hideCount
         audio={false}
@@ -144,18 +230,42 @@ function Main({ accessToken, resetTrigger, isActive }: MainProps) {
         }}
       />
     </div>
-  ) : deviceId !== null ? (
-    <>
-      <ScanButton onClick={() => setIsScanning(true)} />
-      <a
-        className="text-[#1DB954] font-bold hover:text-[#1ed760] text-center mt-16"
-        href="https://www.blindsongscanner.com"
-      >
-        About
-      </a>
-    </>
+  ) : deviceId ? (
+    <ScanButton
+      onClick={() => {
+        if (spotifyPlayer) {
+          void spotifyPlayer.activateElement().catch((error: unknown) => {
+            setDeviceError(
+              error instanceof Error
+                ? `Could not activate Spotify playback: ${error.message}`
+                : "Could not activate Spotify playback.",
+            );
+          });
+        }
+        setIsScanning(true);
+      }}
+    />
   ) : (
-    <LoadingIcon />
+    <div className="flex flex-col items-center text-center max-w-md">
+      <LoadingIcon />
+      <p className="text-gray-400 mt-4">
+        {deviceError ??
+          "Connecting to Spotify. Keep this page open and make sure your Spotify Premium account is available."}
+      </p>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col items-center">
+      {content}
+      <button
+        type="button"
+        onClick={onLogout}
+        className="text-gray-500 hover:text-gray-300 text-sm mt-8"
+      >
+        Log out of Spotify
+      </button>
+    </div>
   );
 }
 
